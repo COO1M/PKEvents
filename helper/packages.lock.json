@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "PKHeX.Core": {
+        "type": "Direct",
+        "requested": "[26.8.26, 26.8.26]",
+        "resolved": "26.8.26",
+        "contentHash": "4xdfdIb4lSHnxn9lkLdGvXUubsWmSYZjynSe2XQVHYzHR1H/yoRgeoLHlyiJT5TknqrKgLDVvC6pJNO0iq53NA=="
+      }
+    },
+    "net10.0/win-x64": {}
+  }
+}

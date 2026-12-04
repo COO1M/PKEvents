@@ -1,0 +1,42 @@
+{
+  "revision": "f1f3095183ee54dca63216164adb1f278714ec55",
+  "fixtures": {
+    "raid-13": {
+      "directory": "Released/Gen 9/SV/Raid Events/013 Walking Wake and Iron Leaves Spotlight/Files",
+      "files": {
+        "event_raid_identifier": "476ce46efd049d484f08478cd87be21d59e92c249b6477a40d17d2d4d1766aff",
+        "fixed_reward_item_array": "a37ca091a4f260b32d7f18f3635ba351210012e4e73a0ab333cb709787994d5b",
+        "lottery_reward_item_array": "020d039c954a92dbce3d861c469bbce4ff6d8dcc3d2fd40ee6312fda95b7b70a",
+        "raid_enemy_array": "96d82e5e3a01c87671b5ca531e8f7a9ff27d6db9c2ed74e99d7b695eaa6e7a60",
+        "raid_priority_array": "18662d94836a3f633681762110a99db8f48c4908dd12229c6ee221f9ea2c327a"
+      }
+    },
+    "raid-82": {
+      "directory": "Released/Gen 9/SV/Raid Events/082 Shiny Rayquaza Appears/Files",
+      "files": {
+        "event_raid_identifier_3_0_0": "6e130b4571762cfaf4d5de0e8242c5c49941f7a7ae3f87e8505b9e396c86bbd5",
+        "fixed_reward_item_array_3_0_0": "701a9d472ef090a49407dc025756bfeb9b565d371b74053c3d77cd948398eae0",
+        "lottery_reward_item_array_3_0_0": "33c4235f55e39ddb251d298e32ef8d029452b389154f05f7ed57c4d97023fbd1",
+        "raid_enemy_array_3_0_0": "efda63ba10c8c75f3fac108b498577f429a199368bc88c15cb5796c75cbf87be",
+        "raid_priority_array_3_0_0": "e90152216cec6e896adcc16bd38b60f64745322023e631d3c2519ccec93cb1f6"
+      }
+    },
+    "outbreak-1": {
+      "directory": "Released/Gen 9/SV/Outbreak Events/001 Clefairy Moon-Viewing Party/Files",
+      "files": {
+        "pokedata_array_2_0_0": "2a000e7cb1dd51d53d7e7cfefed0bbea71c2d45c4c877b71b3969ea99c77db9e",
+        "zone_main_array_2_0_0": "f34b406271dc858edd3351b89512bd3843f381a773a8a544d85dea643ae83130",
+        "zone_su1_array_2_0_0": "db3b386f17b9b80dcdfc7dac58adf40da15cbaca699db4f17f3d72774c3ac6ae"
+      }
+    },
+    "outbreak-39": {
+      "directory": "Released/Gen 9/SV/Outbreak Events/039 Pawniard Family Outbreaks/Files",
+      "files": {
+        "pokedata_array_3_0_0": "12d738483bb986b0a99b60b729db267713ac1584fec78ef06c2a8be6a17086f2",
+        "zone_main_array_3_0_0": "4eb565c5a8cd463a3ea9325cebbed978a523a44ea52432fba0073a6b3f8f6833",
+        "zone_su1_array_3_0_0": "1b28913fb79f4ab07ffc1d8ba271eeb3505e238761dadfbeafe7eb88c32cd79f",
+        "zone_su2_array_3_0_0": "649aa2594a107e719caa31cbc1f1a7871a93d2ac5c02dae07f7268630a19c67c"
+      }
+    }
+  }
+}

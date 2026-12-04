@@ -1,0 +1,322 @@
+"""Exercise ZIP controls and feedback with Tk and isolated save directories."""
+
+from pathlib import Path
+import tkinter as tk
+from unittest import TestCase
+from unittest.mock import patch
+import zipfile
+
+from pkevents import storage, ui
+
+
+class SavePageTests(TestCase):
+    def setUp(self):
+        try:
+            root = self.window = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"Tk display unavailable: {error}")
+        self.addCleanup(root.destroy)
+        temporary = storage.scratch()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name).resolve()
+        self.save = self.folder / "save folder"
+        self.save.mkdir()
+        self.backup = self.folder / "backup folder"
+        self.backup.mkdir()
+        with (patch.object(ui, "DATA", self.folder),
+              patch.object(ui.Application, "start"),
+              patch.object(ui.Application, "poll"),
+              patch.object(ui.calendar, "cached", return_value=([], "")),
+              patch.object(ui.distribution, "CACHE", self.folder / "packages")):
+            self.app = ui.Application(root)
+            root.update()
+        self.addCleanup(self.app.pool.shutdown)
+        self.addCleanup(self.app.scan_pool.shutdown)
+        self.page = self.app.pages["scarlet"]
+        sync = patch.object(self.app, "run", side_effect=self.run_synchronously)
+        sync.start()
+        self.addCleanup(sync.stop)
+        for name, replacement in (("ensure_emulator_closed", None), ("read_inventory", [])):
+            override = patch.object(storage, name, return_value=replacement)
+            override.start()
+            self.addCleanup(override.stop)
+        inspect = patch.object(storage, "inspect_main", side_effect=self.inspect_main)
+        inspect.start()
+        self.addCleanup(inspect.stop)
+
+    @staticmethod
+    def run_synchronously(operation, success, failure, **_):
+        try:
+            result = operation()
+        except Exception as error:
+            failure(error)
+        else:
+            success(result)
+
+    @staticmethod
+    def inspect_main(data):
+        if data != b"valid scarlet":
+            raise storage.UserError("main 的完整性检查失败。")
+        return {"game": "scarlet", "revision": 2}
+
+    def configure_directories(self):
+        self.page.save_path.set(str(self.save))
+        self.page.backup_path.set(str(self.backup))
+
+    def test_export_uses_configured_backup_directory_without_reading(self):
+        page = self.page
+        buttons = (page.export_button, page.restore_button)
+        for save, backup in (("", ""), (str(self.save), ""), ("", str(self.backup))):
+            page.save_path.set(save)
+            page.backup_path.set(backup)
+            self.assertTrue(all(button.instate(["disabled"]) for button in buttons))
+        self.configure_directories()
+        self.assertTrue(all(button.instate(["!disabled"]) for button in buttons))
+        export = self.folder / "exports"
+        export.mkdir()
+        (self.save / "main").write_bytes(b"valid scarlet")
+        with patch.object(ui.filedialog, "askdirectory", side_effect=(str(export), str(self.backup))) as choose:
+            page.export_button.invoke()
+            self.assertEqual(page.zip_status.get(), "ZIP 已导出。")
+            self.assertIsNone(page.snapshot)
+            self.assertEqual(page.save_info.get(), "")
+            result, = export.iterdir()
+            with zipfile.ZipFile(result) as archive:
+                self.assertEqual(archive.read("main"), b"valid scarlet")
+            (self.save / "main").write_bytes(b"damaged")
+            with patch.object(ui.messagebox, "showerror") as error:
+                page.export_button.invoke()
+            self.assertEqual(page.zip_status.get(), "ZIP 导出失败。")
+            self.assertIn("完整性检查失败", error.call_args.args[1])
+        self.assertEqual([call.kwargs["initialdir"] for call in choose.call_args_list], [str(self.backup)] * 2)
+        self.assertEqual(page.backup_path.get(), str(self.backup))
+        self.assertEqual(storage.read_json(self.app.settings_file, {})["scarlet"]["save"], "")
+
+    def test_zip_buttons_validate_pasted_directories_and_recheck_on_click(self):
+        page = self.page
+        file = self.folder / "not-a-directory"
+        file.touch()
+        buttons = (page.export_button, page.restore_button)
+        for bad_path, message in ((self.folder / "missing", "不存在"), (file, "须为文件夹")):
+            for index, label in enumerate(("存档目录", "备份目录")):
+                with self.subTest(path=bad_path, label=label):
+                    self.configure_directories()
+                    field = (page.save_path, page.backup_path)[index]
+                    field.set(str(bad_path))
+                    self.assertTrue(all(button.instate(["disabled"]) for button in buttons))
+                    self.assertIn(f"{label}{message}", page.zip_hint.get())
+
+        page.save_path.set("")
+        page.backup_path.set("")
+        clipboard = iter((f'"{self.save}"', f'"{self.backup}"'))
+        self.window.tk.call("rename", "::tk::GetSelection", "::tk::GetSelectionTestOriginal")
+        self.window.tk.createcommand("::tk::GetSelection", lambda *_: next(clipboard))
+        try:
+            for entry in page.path_entries:
+                entry.event_generate("<<Paste>>")
+        finally:
+            self.window.tk.deletecommand("::tk::GetSelection")
+            self.window.tk.call("rename", "::tk::GetSelectionTestOriginal", "::tk::GetSelection")
+        self.assertEqual((page.save_path.get(), page.backup_path.get()), (str(self.save), str(self.backup)))
+        self.assertTrue(all(button.instate(["!disabled"]) for button in buttons))
+        self.assertEqual(page.zip_hint.get(), "")
+        self.assertIsNone(page.snapshot)
+
+        self.backup.rmdir()
+        with patch.object(ui.filedialog, "askdirectory") as choose:
+            page.export_button.invoke()
+        choose.assert_not_called()
+        self.assertIn("备份目录不存在", page.zip_hint.get())
+        self.assertTrue(all(button.instate(["disabled"]) for button in buttons))
+
+    def test_restore_works_after_a_failed_read_and_separates_feedback(self):
+        page = self.page
+        self.configure_directories()
+        previous = self.folder / "last-good-save"
+        previous.mkdir()
+        (previous / "main").write_bytes(b"valid scarlet")
+        with patch.object(ui.filedialog, "askdirectory", return_value=str(previous)):
+            page.browse_buttons[0].invoke()
+        self.assertEqual(storage.read_json(self.app.settings_file, {})["scarlet"]["save"], str(previous))
+        page.save_path.set(str(self.save))
+        page.remember()
+        original = b"damaged"
+        (self.save / "main").write_bytes(original)
+        source = self.folder / "incoming.zip"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("main", b"valid scarlet")
+        with patch.object(ui.messagebox, "showerror"):
+            page.reload_button.invoke()
+        self.assertEqual(page.save_info.get(), "无法读取存档。")
+        self.assertEqual(storage.read_json(self.app.settings_file, {})["scarlet"]["save"], str(previous))
+        self.assertIsNone(page.snapshot)
+        self.assertTrue(page.restore_button.instate(["!disabled"]))
+        with (patch.object(ui.filedialog, "askopenfilename", return_value=str(source)) as choose,
+              patch.object(ui.messagebox, "askyesno", side_effect=(False, True)) as confirm):
+            page.restore_button.invoke()
+            self.assertEqual((self.save / "main").read_bytes(), original)
+            self.assertEqual(page.zip_status.get(), "已取消恢复。")
+            self.assertEqual(page.save_info.get(), "无法读取存档。")
+            page.restore_button.invoke()
+        self.assertIn(str(self.save), confirm.call_args.args[1])
+        self.assertEqual([call.kwargs["initialdir"] for call in choose.call_args_list], [str(self.backup)] * 2)
+        self.assertEqual(page.zip_status.get(), "存档已恢复。")
+        self.assertEqual(page.save_info.get(), "存档已读取。")
+        self.assertEqual((self.save / "main").read_bytes(), b"valid scarlet")
+        self.assertEqual(storage.read_json(self.app.settings_file, {})["scarlet"]["save"], str(previous))
+        safety_copy, = self.backup.iterdir()
+        with zipfile.ZipFile(safety_copy) as archive:
+            self.assertEqual(archive.read("main"), original)
+        page.reload_button.invoke()
+        self.assertEqual(storage.read_json(self.app.settings_file, {})["scarlet"]["save"], str(self.save))
+
+    def test_activity_and_bag_buttons_report_to_their_own_groups(self):
+        page = self.page
+        self.configure_directories()
+        (self.save / "main").write_bytes(b"valid scarlet")
+        period = ui.calendar.Period("raid", "2026-01-01", "2026-01-02", "Activity", (), "")
+        self.app.events = [period]
+        item = {"id": 1, "name": "Ball", "english": "Ball", "pouch": "Balls",
+                "count": 1, "editable": True, "addOnly": False, "max": 999}
+        page.accept_read((storage.inspect_save(self.save, "scarlet"), [item]))
+        page.event_list.selection_set(period.key)
+        page.packages[page.package_key(period)] = ui.distribution.Distribution("可导入", summary="Activity")
+        page.present_selection()
+
+        with (patch.object(storage, "transaction") as write,
+              patch.object(storage, "read_inventory", return_value=[item]),
+              patch.object(ui.messagebox, "askyesno", return_value=True)):
+            page.apply_button.invoke()
+            self.assertEqual(page.activity_status.get(), "活动已保存。")
+            self.assertEqual(page.clear_status.get(), "")
+            page.clear_button.invoke()
+            self.assertEqual(page.clear_status.get(), "团体战活动已清除。")
+            self.assertEqual(page.activity_status.get(), "活动已保存。")
+            page.stage_item(item, 2)
+            self.assertEqual(page.draft_count.get(), "1 项待保存")
+            page.bag_save.invoke()
+            self.assertEqual(page.bag_status.get(), "背包已保存。")
+            self.assertEqual(page.draft_count.get(), "0 项待保存")
+        self.assertEqual(write.call_count, 3)
+
+    def test_activity_refresh_feedback_and_clickable_rows(self):
+        page = self.page
+        periods = [ui.calendar.Period("raid", f"2026-01-{day:02}", f"2026-01-{day:02}", f"Activity {day}", (), "")
+                   for day in range(1, 26)]
+        self.app.events = periods
+        page.render_activities()
+        page.catalog_state("活动日历已刷新。")
+        self.window.update()
+        view = page.event_list
+        view.yview_moveto(0)
+        self.window.update()
+
+        feedback = self.find_feedback(page.refresh_button)
+        self.assertEqual(feedback.cget("text"), "活动日历已刷新。")
+        self.assertEqual(self.right_edge(feedback), self.right_edge(page.refresh_button))
+        self.assertGreaterEqual(feedback.winfo_rooty(), page.refresh_button.winfo_rooty() + page.refresh_button.winfo_height())
+
+        period = periods[0]
+        link = page.refresh_links[period.key]
+        self.assertEqual(str(link.cget("foreground")), ui.ACCENT_BLUE)
+        self.assertEqual(str(link.cget("cursor")), "hand2")
+        self.assertEqual((link.winfo_x(), link.winfo_y(), link.winfo_width(), link.winfo_height()),
+                         view.bbox(period.key, "refresh"))
+        with patch.object(self.app, "check_package") as check:
+            x, y = link.winfo_width() // 2, link.winfo_height() // 2
+            link.event_generate("<Button-1>", x=x, y=y, rootx=link.winfo_rootx() + x, rooty=link.winfo_rooty() + y)
+            self.window.update()
+            check.assert_called_once_with(page, period, page.package_key(period), force_refresh=True)
+        self.assertNotIn(period.key, page.refresh_links)
+        self.assertEqual(view.set(period.key, "refresh"), "…")
+
+        page.refresh_links[periods[1].key].event_generate("<MouseWheel>", delta=-120)
+        self.window.update()
+        self.assertGreater(view.yview()[0], 0)
+        view.yview_moveto(1)
+        self.window.update()
+        self.assertNotIn(periods[1].key, page.refresh_links)
+        self.assertIn(periods[-1].key, page.refresh_links)
+        page.set_save_busy(True)
+        self.window.update()
+        self.assertEqual(page.refresh_links, {})
+        self.assertEqual(view.set(periods[-1].key, "refresh"), "—")
+
+    def test_refresh_styles_bottom_row_when_partially_visible(self):
+        page = self.page
+        self.app.events = [ui.calendar.Period("raid", f"2026-01-{day:02}", f"2026-01-{day:02}", str(day), (), "")
+                           for day in range(1, 26)]
+        page.render_activities()
+        view = page.event_list
+        self.window.update()
+        view.yview_moveto(0)
+        self.window.update()
+        _, top, _, row_height = view.bbox(view.get_children()[0], "refresh")
+        target_height = top + 7 * row_height + 3 * row_height // 4
+        height = self.window.winfo_height() + target_height - view.winfo_height()
+        self.window.geometry(f"1010x{height}")
+        self.window.update()
+
+        for position in (0, 0.2, 0.6):
+            with self.subTest(position=position):
+                view.yview_moveto(position)
+                self.window.update()
+                rows = view.get_children()
+                bottom_row = rows[round(view.yview()[1] * len(rows))]
+                bounds = view.bbox(bottom_row, "refresh")
+                self.assertTrue(bounds)
+                _, y, _, row_height = bounds
+                self.assertLess(y, view.winfo_height())
+                self.assertGreater(y + row_height, view.winfo_height())
+                link = page.refresh_links[bottom_row]
+                self.assertEqual(str(link.cget("foreground")), ui.ACCENT_BLUE)
+                self.assertEqual(link.cget("style"), "ActivityRefresh.TLabel")
+                self.assertEqual((link.winfo_x(), link.winfo_y(), link.winfo_width(), link.winfo_height()), bounds)
+
+    def test_feedback_wraps_below_its_own_button_group(self):
+        page = self.page
+        self.configure_directories()
+        long_message = "用于检查按钮组反馈的长消息，需要在各自的区域内自动换行。" * 3
+        page.save_info_path = self.save
+        pairs = (
+            (page.activity_page, page.export_button, page.reload_button, page.zip_status, page.save_info),
+            (page.activity_page, page.clear_button, page.apply_button, page.clear_status, page.activity_status),
+            (page.bag_page, page.undo_button, page.bag_save, page.draft_count, page.bag_status),
+        )
+        # Measure at simulated 100%, 150%, and 200% font scaling.
+        for width, height, dpi in ((1010, 735, 96), (780, 670, 96), (780, 670, 144), (780, 670, 192)):
+            with self.subTest(width=width, height=height, dpi=dpi):
+                self.window.tk.call("tk", "scaling", dpi / 72)
+                self.window.geometry(f"{width}x{height}")
+                for tab, left, right, left_status, right_status in pairs:
+                    page.tabs.select(tab)
+                    self.window.update()
+                    left_status.set(long_message)
+                    right_status.set(long_message)
+                    self.window.update()
+                    left_label = self.find_feedback(left)
+                    right_label = self.find_feedback(right)
+                    self.assertTrue(left_label.winfo_ismapped())
+                    self.assertTrue(right_label.winfo_ismapped())
+                    self.assertEqual(left_label.winfo_rootx(), left.winfo_rootx())
+                    self.assertEqual(self.right_edge(right_label), self.right_edge(right))
+                    self.assertLessEqual(self.right_edge(left_label), right_label.winfo_rootx())
+                    for label, button in ((left_label, left), (right_label, right)):
+                        self.assertGreaterEqual(label.winfo_rooty(), button.winfo_rooty() + button.winfo_height())
+                        self.assertEqual(label.cget("text"), long_message)
+                        self.assertEqual(int(label.cget("wraplength")), label.winfo_width())
+                    left_status.set("")
+                    right_status.set("")
+
+    @staticmethod
+    def find_feedback(button):
+        group = button.master
+        labels = [child for child in group.winfo_children() if child.winfo_class() == "TLabel"]
+        if not labels:
+            labels = [child for child in group.master.winfo_children() if child.winfo_class() == "TLabel"]
+        label, = labels
+        return label
+
+    @staticmethod
+    def right_edge(widget):
+        return widget.winfo_rootx() + widget.winfo_width()
