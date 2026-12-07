@@ -23,11 +23,11 @@ from .helper_session import HelperSession
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGED = getattr(sys, "frozen", False)
 APP_HOME = Path(sys.executable).parent if PACKAGED else ROOT
-DATA = APP_HOME / ("data" if PACKAGED else ".build/dev-data")
-RELEASE_DATA = ROOT / ".build/release-data"
+DATA = APP_HOME / "data" if PACKAGED else ROOT / "build/data/dev"
+RELEASE_DATA = ROOT / "build/data/release"
 if not PACKAGED and os.getenv("PKEVENTS_RELEASE_CACHE") == "1":
     DATA = RELEASE_DATA
-HELPER = APP_HOME / ("helper" if PACKAGED else ".build/helper/PKEvents") / "PKEvents.SaveEditor.exe"
+HELPER = (APP_HOME / "helper" if PACKAGED else ROOT / "build/output/helper") / "PKEvents.SaveEditor.exe"
 GAMES = {"scarlet": "Pokemon Scarlet", "violet": "Pokemon Violet"}
 MAX_ARCHIVE_SIZE = 128 * 1024 * 1024
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -40,7 +40,7 @@ class UserError(Exception):
 
 
 def scratch():
-    directory = DATA / "tmp"
+    directory = DATA / "tmp" if PACKAGED else ROOT / ".build/tmp"
     directory.mkdir(parents=True, exist_ok=True)
     return tempfile.TemporaryDirectory(dir=directory)
 

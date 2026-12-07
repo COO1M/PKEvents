@@ -10,8 +10,8 @@ from pkevents.storage import UserError
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "tests/fixtures/manifest.json"
-CACHE = ROOT / ".build/test-events"
-PREPARE_COMMAND = r".\.venv\Scripts\python.exe -B -m tools.prepare_test_fixtures"
+CACHE = ROOT / "build/data/test-events"
+PREPARE_COMMAND = "python -B -m tools.prepare_test_fixtures"
 
 
 def read_manifest():

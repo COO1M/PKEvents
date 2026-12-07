@@ -1,4 +1,4 @@
-"""Fill the app's ordinary caches before building a release."""
+"""Prepare the offline activity cache for a release."""
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor

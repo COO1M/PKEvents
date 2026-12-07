@@ -10,9 +10,9 @@ PKEvents 是一款用于查看、应用和清除宝可梦游戏活动配信的 W
 
 ### 主要功能
 
-- **活动**。可查看团体战和大量出现的档期、登场内容，以及当前存档中的活动。选中标为「可导入」的活动，点击「备份并保存」即可应用。清除按钮只处理当前选中的活动类型。用「刷新日历」更新档期，用行内「刷新」重新下载该期配信。发布包自带离线配信缓存。
-- **背包**。可按口袋查看物品，也可添加物品、修改数量或撤销待保存的修改。确认后点击「备份并保存」。
-- **存档与备份**。填好两个目录后，可用「导出存档 ZIP…」或「从存档 ZIP 恢复…」。选择框默认打开备份目录。`main` 缺失或损坏时，也可以从对应游戏的备份 ZIP 恢复。
+- **活动**。查看团体战和大量出现的档期、登场内容及存档中的活动。选择「可导入」的活动后点击「备份并保存」，或按类型清除配信。「刷新日历」更新档期，行内「刷新」重新下载配信。发布包自带离线配信缓存。
+- **背包**。按口袋查看物品，可添加、改数量或撤销修改。点击「备份并保存」提交。
+- **存档与备份**。填好两个目录即可导出或恢复 ZIP，选择框默认打开备份目录。`main` 缺失或损坏时，也可从对应游戏的 ZIP 恢复。
 
 应用活动后如果游戏里仍显示旧点位，重新进入游戏并等待点位刷新。
 
@@ -20,55 +20,60 @@ PKEvents 是一款用于查看、应用和清除宝可梦游戏活动配信的 W
 
 ### 构建与验证
 
-在项目根目录打开 PowerShell，将第一行的路径换成本机的 64 位 Python 3.13 解释器。创建 `.venv` 并构建辅助程序后，即可启动源码版。
+在仓库根目录用 Windows x64 Python 3.13 打包。
 
 ```powershell
-& 'C:\path\to\Python313\python.exe' -m venv .venv
-./build.ps1 -HelperOnly
-.\.venv\Scripts\python.exe -B app.py
+python build/build.py
 ```
 
-运行 `./build.ps1` 构建完整发布包。脚本使用项目内的 .NET SDK 和依赖缓存，通过固定版本的 PKHeX.Core 构建 Windows x64 辅助程序，再用 PyInstaller 打包界面。发布前会尝试刷新日历，并核对 `.build/release-data/` 中的配信缓存，补充缺少的文件。SDK、依赖、工作目录和产物都放在 `.build/` 下。 [构建脚本](build.ps1) · [SDK 版本](tools/bootstrap_sdk.py) · [辅助程序依赖](helper/SaveEditor.csproj) · [发布缓存](tools/release_cache.py)
+如果 Windows 用 Python 打开 `.py` 文件，也可双击 `build/build.py`。ZIP 存放在 `build/output/releases/`，完整运行版为 `build/output/PKEvents/PKEvents.exe`。构建依赖和数据保存在 `build/cache/` 和 `build/data/`。构建失败可查 `.build/build.log`，构建结束后可清理 `.build/`。 [打包入口](build/build.py)
 
-分发包为 `.build/PKEvents-win-x64-YYYY.MMDD.HHMM.SS.zip`。打包时生成的时间戳写入 ZIP 文件名和 `PKEvents.exe` 的文件版本、产品版本。发布版窗口标题直接读取 EXE 的产品版本。 [打包脚本](tools/package_app.py) · [窗口版本读取](pkevents/ui.py)
-
-构建辅助程序后，准备测试数据并从仓库根目录运行自动化测试。
+**源码运行**。先构建辅助程序，再启动界面。
 
 ```powershell
-.\.venv\Scripts\python.exe -B -m tools.prepare_test_fixtures
-.\.venv\Scripts\python.exe -B -m unittest discover
+python build/build.py --helper-only
+python -B app.py
 ```
 
-准备脚本按固定的 EventsGallery 提交和 SHA-256 核对四套测试配信，把文件保存到 `.build/test-events/`。它复用校验通过的文件，并补齐缺失或损坏的文件。准备完成后，可离线运行自动化测试。 [测试数据清单](tests/fixtures/manifest.json) · [数据准备脚本](tools/prepare_test_fixtures.py) · [自动化测试](tests/)
-
-手动冒烟复用这批测试配信。提供《朱》和《紫》的 `main` 路径，脚本会在临时目录中操作存档副本。
+**验证**。构建辅助程序后，准备配信数据并运行测试。
 
 ```powershell
-.\.venv\Scripts\python.exe -B -m tools.smoke_test '朱存档目录\main' '紫存档目录\main'
+python -B -m tools.prepare_test_fixtures
+python -B -m unittest discover
 ```
+
+测试配信按固定的 EventsGallery 提交和 SHA-256 准备，保存在 `build/data/test-events/`。数据齐备后可离线测试。 [数据清单](tests/fixtures/manifest.json)
+
+手动冒烟使用《朱》和《紫》的存档副本，并复用测试配信。
+
+```powershell
+python -B -m tools.smoke_test '朱存档目录\main' '紫存档目录\main'
+```
+
+构建使用固定版本的 .NET SDK、PKHeX.Core 和 PyInstaller。打包成功后才发布 ZIP、更新运行版。构建时间写入 ZIP 文件名和 EXE 版本，发布版窗口标题读取 EXE 的产品版本。 [构建脚本](build/build.py) · [SDK 版本](build/bootstrap_sdk.py) · [辅助程序依赖](helper/SaveEditor.csproj) · [版本写入](build/package_app.py)
 
 ### 存档与备份
 
-- **路径和设置**。路径输入会去掉一对外层双引号。导出和恢复要求两栏都指向现有文件夹，点击时再次检查。手动读取成功并通过游戏版本校验后，才记住新的存档目录。读取失败会保留上次成功的设置。源码版使用 `.build/dev-data/`，发布版使用 EXE 旁的 `data/` 保存设置和缓存。 [界面逻辑](pkevents/ui.py) · [路径与数据目录](pkevents/storage.py)
-- **游戏和进程校验**。辅助程序读取 `main` 时检查完整性，识别《朱》或《紫》，并返回存档格式版本 `SaveRevision`。导出和写入前会按进程名检查 Ryujinx、Ryubing 是否已关闭。使用其他模拟器时，请手动关闭后再操作。 [存档识别](helper/Program.cs) · [进程检测](pkevents/storage.py)
-- **目录锁与写入**。同一存档目录一次只执行一项导出或写入。活动和背包在临时副本上修改。实际写回前先生成原文件的 ZIP 备份并验证完整性，再校验生成结果和当前目录快照。文件在操作期间发生变化时中止写入。通过检查后，用临时文件原子替换 `main`。 [目录锁与写入事务](pkevents/storage.py) · [辅助程序写入校验](helper/Program.cs)
-- **ZIP 与恢复**。单次备份和恢复最多处理 128 个文件，解压后的总大小上限为 128 MiB。恢复会检查 ZIP 条目、`main` 所属游戏和目标目录。确认后再次比较目标快照，有原文件时先备份，然后只恢复 ZIP 列出的文件。程序生成的备份 ZIP 和临时文件受保护。写入中途失败时，尝试回退已写入的条目，并报告回退失败的文件和可用的备份路径。 [ZIP 校验与恢复](pkevents/storage.py)
+- **路径与设置**。路径去掉成对外引号。导出和恢复前检查两个目录。用户读取成功且游戏匹配后才记住存档目录。源码版的设置和缓存位于 `build/data/dev/`，发布版位于 EXE 旁的 `data/`。 [界面逻辑](pkevents/ui.py) · [数据目录](pkevents/storage.py)
+- **存档校验**。读取 `main` 时检查完整性、游戏和 `SaveRevision`。导出和写入前检查 Ryujinx、Ryubing 进程。 [存档识别](helper/Program.cs) · [进程检测](pkevents/storage.py)
+- **写入事务**。导出和写入按存档目录加锁。活动和背包在临时副本上修改，先备份原文件并校验，再检查生成结果及目录快照。文件变化时中止，否则原子替换 `main`。 [写入事务](pkevents/storage.py) · [辅助程序校验](helper/Program.cs)
+- **ZIP 与恢复**。备份和恢复限 128 个文件、解压后 128 MiB。恢复校验条目和游戏，复查目标快照并先备份已有文件，再写入 ZIP 列出的条目。保护工具生成的备份和临时文件。写入失败时回滚并报告未能恢复的文件及备份路径。 [恢复逻辑](pkevents/storage.py)
 
 ### 日历与配信
 
-- **日历**。Bulbapedia 提供活动名称和档期。刷新时读取主页面及其列出的年度页，各页独立更新，失败页沿用已有的本地数据。最近完整刷新时间在全部成功后更新。单页响应上限为 4 MiB。档期用于展示，离线游玩可以保留已经导入的活动。 [日历解析与更新](pkevents/calendar.py)
-- **配信来源与格式**。配信是实际写入存档的活动文件。发布包预置 `SaveRevision = 2` 的活动缓存，运行时按档期、游戏和存档格式区分缓存。查找时优先使用本地数据，其次查询 CitrusBolt 的两个游戏来源，最后尝试 EventsGallery。EventsGallery 按已有档案关联读取，缺少关联或手动刷新时也会尝试在线目录。在线来源索引的内存缓存有效期为 300 秒。 [配信查找与版本选择](pkevents/distribution.py) · [发布缓存策略](tools/release_cache.py)
-- **配信校验与刷新**。按目标格式选择完整的一组文件，由辅助程序检查结构并解析登场内容。本地 ZIP 会验证记录的 SHA-256；CitrusBolt 候选还需与档期名称或已关联档案匹配。单个配信文件的下载上限为 512,000 字节，单个配信缓存解压后的总大小也以 512,000 字节为限。点击行内「刷新」会重新下载和校验，刷新失败时保留仍可验证的原缓存。 [缓存校验](pkevents/distribution.py) · [刷新处理](pkevents/ui.py)
-- **清除与旧配信**。清除只处理当前选择的活动类型。清除数据来自固定提交的 EventsGallery，按文件核对 SHA-256，缺失或损坏时尝试重新下载。应用缺少蓝莓学园区域数据的旧大量出现配信时，用相应的清除数据补齐该区域。 [清除数据与配信准备](pkevents/activities.py) · [活动写入](helper/Program.cs)
+- **日历**。Bulbapedia 提供名称和档期。主页与年度页独立刷新，失败页使用本地数据。全部成功后更新最近完整刷新时间。单页上限为 4 MiB。已导入的活动可保留供离线游玩。 [日历解析与更新](pkevents/calendar.py)
+- **配信来源**。按档期、游戏和存档格式区分缓存，优先使用本地数据，再查 CitrusBolt 两个游戏的档案及 EventsGallery。EventsGallery 优先使用已有档案关联，缺少关联或手动刷新时也查在线目录。来源索引缓存 300 秒。打包前尝试刷新日历，并补充 `build/data/release/` 中缺少的 `SaveRevision = 2` 配信。 [配信查找](pkevents/distribution.py) · [发布缓存](build/release_cache.py)
+- **配信校验与刷新**。辅助程序检查完整配信组的结构并解析登场内容。本地 ZIP 核对 SHA-256，CitrusBolt 候选还须匹配档期名称或已关联档案。单个文件下载和单份缓存解压均限 512,000 字节。行内刷新失败时保留校验通过的原缓存。 [缓存校验](pkevents/distribution.py) · [刷新处理](pkevents/ui.py)
+- **清除与旧配信**。清除数据来自 EventsGallery 固定提交，按 SHA-256 校验，缺失或损坏时重新下载。旧大量出现配信缺少蓝莓学园数据时以清除数据补齐。 [清除数据](pkevents/activities.py) · [活动写入](helper/Program.cs)
 
 ### 背包
 
-- 添加与修改先形成待保存项。「撤销此项」恢复选中物品的原数量，「撤销全部」清除本轮修改。「备份并保存」一次提交所有待保存项。重新读取存档或在活动写入、恢复后重载背包时，会清空现有待保存项。 [背包状态与提交](pkevents/ui.py)
-- 修改数量填写保存后的总数。普通物品可设为 `0`，表示删除，数量上限由 PKHeX.Core 根据口袋和物品给出。重要物品通常只读，幻之桃桃果可以在尚未拥有时添加 `1` 个。番外篇的 DLC 和剧情条件由游戏判断。辅助程序写入后重新读取结果，检查数量和存档区块。 [物品规则与校验](helper/Program.cs)
+- 修改先暂存，支持逐项或全部撤销，保存时一次提交。重新读取存档、写入活动或恢复后，重载背包并清空待保存项。 [背包状态与提交](pkevents/ui.py)
+- 数量是保存后的总数，填 `0` 删除普通物品，上限由 PKHeX.Core 按口袋和物品决定。重要物品通常只读，尚未拥有幻之桃桃果时可添加 `1` 个。DLC 和剧情条件由游戏判断。写入后复查数量和存档区块。 [物品规则与校验](helper/Program.cs)
 
 ### 后台任务
 
-界面通过主线程接收后台任务结果。以下为各层的并发上限。
+界面在主线程接收结果。各层并发上限独立计算。
 
 | 层级 | 上限 | 用途 |
 | --- | ---: | --- |
@@ -78,8 +83,8 @@ PKEvents 是一款用于查看、应用和清除宝可梦游戏活动配信的 W
 | 日历年度页 | 4 | 同一次日历刷新中并行读取年度页。 |
 | PKHeX 辅助进程 | 3 | 同时处理的请求数。后台校验最多占 2 个，有前台请求等待时优先让前台进入。 |
 
-- HTTP 请求的网络操作超时为 12 秒。与辅助进程通信时，每次发送后最多等待 30 秒。辅助进程通信失败会尝试重启并重试一次。连续失败时暂停后台校验，下次前台请求可重新触发恢复。
-- 退出时标记取消，撤销尚未开始的后台任务，再等待已提交的导出和写入收尾。网络读取在请求前后检查取消，正在读取的响应可能让退出多等一会儿。
+- HTTP 网络操作超时为 12 秒，辅助进程请求超时为 30 秒。通信失败时重启并重试一次。连续失败会暂停后台校验，下次前台请求可触发恢复。
+- 退出时取消未启动的后台任务，等待已提交的导出和写入完成。在途网络读取可能延后退出。
 
 [任务调度与关闭](pkevents/ui.py) · [网络读取与下载池](pkevents/activities.py) · [日历并发](pkevents/calendar.py) · [辅助进程通信](pkevents/helper_session.py)
 

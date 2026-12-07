@@ -21,7 +21,7 @@ from pkevents import activities, calendar, distribution, storage
 from pkevents import ui
 from pkevents.helper_session import HelperUnavailable
 from pkevents.ui import Application, GamePage
-from tools import release_cache
+from build import release_cache
 from tools.prepare_test_fixtures import load_fixture
 
 
