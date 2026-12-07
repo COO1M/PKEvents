@@ -91,7 +91,7 @@ class SaveTransactionTests(TestCase):
         return path
 
     @staticmethod
-    def inspect_fixture(data):
+    def inspect_fixture(data, *, include_activities=False):
         if data.startswith(b"valid "):
             return {"game": data.split()[1].decode(), "revision": 2}
         raise UserError("main 的完整性检查失败。")

@@ -25,7 +25,7 @@ static partial class Program
 
     private static object PreviewRaid(string path, string game) => new
     {
-        encounters = RaidEncounters(ReadEventFile(path, Raid[1].Size), EventEdition(game)),
+        encounters = VerifyEncounters(RaidEncounters(ReadEventFile(path, Raid[1].Size), EventEdition(game))),
     };
 
     private static object DescribeRaid(string folder, int revision, int edition)
@@ -39,7 +39,7 @@ static partial class Program
             && BinaryPrimitives.ReadInt32LittleEndian(ReadEventFile(idPath, Raid[0].Size)) != identifier)
             throw new InvalidDataException("团体战活动标识与配信内容不一致。");
 
-        return new { identifier, encounters = RaidEncounters(tables[0], edition) };
+        return new { identifier, encounters = VerifyEncounters(RaidEncounters(tables[0], edition)) };
     }
 
     private static Encounter[] RaidEncounters(byte[] table, int edition)
@@ -58,13 +58,22 @@ static partial class Program
                 throw new InvalidDataException("团体战条目的星级无效。");
             encounters.Add(NameEncounter(species, boss.Int16(1), stars, ""));
         }
-        return VerifyEncounters(encounters);
+        return encounters.Distinct().ToArray();
     }
 
     private static object DescribeOutbreak(string folder, int revision, int edition)
     {
+        int count = revision >= 2 && FindFile(folder, "outbreak", Outbreak[^1].Name, false, revision) is not null
+            ? Outbreak.Length : Outbreak.Length - 1;
+        var tables = Outbreak.Take(count).Select(file => ReadSummaryTable(folder, "outbreak", file, revision)).ToArray();
+        return new { encounters = VerifyEncounters(OutbreakEncounters(tables, edition)) };
+    }
+
+    private static Encounter[] OutbreakEncounters(byte[]?[] tables, int edition)
+    {
         var pokemon = new Dictionary<ulong, EventTable>();
-        foreach (var row in EventTable.Entries(ReadSummaryTable(folder, "outbreak", Outbreak[0], revision)))
+        var entries = tables[0] is { } pokedata ? EventTable.Entries(pokedata) : [];
+        foreach (var row in entries)
         {
             ulong id = row.UInt64(0);
             if (id != 0 && row.UInt16(1) != 0 && !pokemon.TryAdd(id, row))
@@ -72,12 +81,11 @@ static partial class Program
         }
         var encounters = new List<Encounter>();
         string[] regions = ["帕底亚", "北上乡", "蓝莓学园"];
-        for (int region = 0; region < regions.Length; region++)
+        for (int region = 0; region + 1 < tables.Length; region++)
         {
-            var file = Outbreak[region + 1];
-            if (region == 2 && (revision < 2 || FindFile(folder, "outbreak", file.Name, false, revision) is null))
+            if (tables[region + 1] is not { } zoneTable)
                 continue;
-            foreach (var zone in EventTable.Entries(ReadSummaryTable(folder, "outbreak", file, revision)))
+            foreach (var zone in EventTable.Entries(zoneTable))
             {
                 if (zone.UInt64(0) == 0)
                     continue;
@@ -95,7 +103,56 @@ static partial class Program
                 }
             }
         }
-        return new { encounters = VerifyEncounters(encounters) };
+        return encounters.Distinct().ToArray();
+    }
+
+    private static object InspectActivities(SAV9SV save)
+    {
+        string game = Edition(save);
+        int edition = EventEdition(game);
+        var blocks = save.AllBlocks.ToDictionary(block => block.Key);
+        var raid = ReadSavedEncounters(() => ReadSavedRaid(blocks, edition));
+        var outbreak = ReadSavedEncounters(() => save.SaveRevision == 0 ? [] : OutbreakEncounters(
+            Outbreak.Take(save.SaveRevision >= 2 ? Outbreak.Length : Outbreak.Length - 1)
+                .Select(file => ReadSavedBlock(blocks, file)).ToArray(), edition));
+        return new { game, revision = save.SaveRevision, activities = new { raid, outbreak } };
+    }
+
+    private static Encounter[] ReadSavedRaid(IReadOnlyDictionary<uint, SCBlock> blocks, int edition)
+    {
+        var identifier = ReadSavedBlock(blocks, Raid[0]);
+        if (identifier is null || BinaryPrimitives.ReadInt32LittleEndian(identifier) == 0)
+            return [];
+        var table = ReadSavedBlock(blocks, Raid[1])
+            ?? throw new InvalidDataException("存档缺少团体战登场数据。");
+        return RaidEncounters(table, edition);
+    }
+
+    private static byte[]? ReadSavedBlock(IReadOnlyDictionary<uint, SCBlock> blocks, BlockFile file)
+    {
+        if (!blocks.TryGetValue(file.Key, out var block) || block.Type == SCTypeCode.None)
+            return null;
+        var data = block.Data;
+        if (block.Type != SCTypeCode.Object || data.Length != file.Size)
+            throw new InvalidDataException($"存档中的 {file.Name} 区块无效。");
+        if (data.IndexOfAnyExcept((byte)0) < 0)
+            return null;
+        if (file.Size != sizeof(uint) && !HasEventTable(data))
+            throw new InvalidDataException($"存档中的 {file.Name} 表结构无效。");
+        return data.ToArray();
+    }
+
+    private static Encounter[]? ReadSavedEncounters(Func<Encounter[]> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentOutOfRangeException
+            or IndexOutOfRangeException or OverflowException)
+        {
+            return null;
+        }
     }
 
     private static byte[] ReadSummaryTable(string folder, string kind, BlockFile file, int revision)
@@ -123,11 +180,11 @@ static partial class Program
         return new Encounter(species, form, name, english[species], stars, region);
     }
 
-    private static Encounter[] VerifyEncounters(List<Encounter> encounters)
+    private static Encounter[] VerifyEncounters(Encounter[] encounters)
     {
-        if (encounters.Count == 0)
+        if (encounters.Length == 0)
             throw new InvalidDataException("当前游戏的配信没有登场内容。");
-        return encounters.Distinct().ToArray();
+        return encounters;
     }
 
     // Slot order follows the public pkNX SV Raid and World FlatBuffers schemas.

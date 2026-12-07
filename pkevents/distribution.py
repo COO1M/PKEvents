@@ -118,18 +118,16 @@ def describe(kind, game, revision, files):
 
 
 def display_summary(kind, encounters):
+    if not encounters:
+        return ""
+    if kind == "raid":
+        entries = sorted(encounters, key=lambda entry: entry["stars"])
+        names = dict.fromkeys(f'{entry["stars"]}星{entry["name"]}' for entry in entries)
+        return "【帕底亚】" + "、".join(names)
     groups = {}
     for entry in encounters:
-        name = entry["name"]
-        if kind == "raid":
-            group = f'{entry["stars"]} 星'
-        else:
-            group = entry["region"]
-        groups.setdefault(group, {})
-        groups[group][name] = None
-    if kind == "raid":
-        groups = dict(sorted(groups.items(), key=lambda group: int(group[0].split()[0])))
-    return "\n".join(f'{group}  {"、".join(names)}' for group, names in groups.items())
+        groups.setdefault(entry["region"], {})[entry["name"]] = None
+    return "；".join(f'【{region}】{"、".join(names)}' for region, names in groups.items())
 
 
 def name_tokens(value):

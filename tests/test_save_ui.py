@@ -40,6 +40,7 @@ class SavePageTests(TestCase):
             override = patch.object(storage, name, return_value=replacement)
             override.start()
             self.addCleanup(override.stop)
+        self.saved_encounters = {"raid": [], "outbreak": []}
         inspect = patch.object(storage, "inspect_main", side_effect=self.inspect_main)
         inspect.start()
         self.addCleanup(inspect.stop)
@@ -53,11 +54,13 @@ class SavePageTests(TestCase):
         else:
             success(result)
 
-    @staticmethod
-    def inspect_main(data):
+    def inspect_main(self, data, *, include_activities=False):
         if data != b"valid scarlet":
             raise storage.UserError("main 的完整性检查失败。")
-        return {"game": "scarlet", "revision": 2}
+        info = {"game": "scarlet", "revision": 2}
+        if include_activities:
+            info["activities"] = self.saved_encounters.copy()
+        return info
 
     def configure_directories(self):
         self.page.save_path.set(str(self.save))
@@ -183,21 +186,98 @@ class SavePageTests(TestCase):
         page.packages[page.package_key(period)] = ui.distribution.Distribution("可导入", summary="Activity")
         page.present_selection()
 
-        with (patch.object(storage, "transaction") as write,
+        def write_activity(*_, **__):
+            if not self.saved_encounters["raid"]:
+                self.saved_encounters["raid"] = [{"stars": 7, "name": "喷火龙"}]
+            else:
+                self.saved_encounters["raid"] = []
+
+        with (patch.object(storage, "transaction", side_effect=write_activity) as write,
               patch.object(storage, "read_inventory", return_value=[item]),
               patch.object(ui.messagebox, "askyesno", return_value=True)):
             page.apply_button.invoke()
             self.assertEqual(page.activity_status.get(), "活动已保存。")
             self.assertEqual(page.clear_status.get(), "")
+            self.assertEqual(page.saved_activity_view.summary, "当前存档：【帕底亚】7星喷火龙")
             page.clear_button.invoke()
             self.assertEqual(page.clear_status.get(), "团体战活动已清除。")
             self.assertEqual(page.activity_status.get(), "活动已保存。")
+            self.assertEqual(page.saved_activity_view.summary, "当前存档：无活动")
             page.stage_item(item, 2)
             self.assertEqual(page.draft_count.get(), "1 项待保存")
             page.bag_save.invoke()
             self.assertEqual(page.bag_status.get(), "背包已保存。")
             self.assertEqual(page.draft_count.get(), "0 项待保存")
         self.assertEqual(write.call_count, 3)
+
+    def test_saved_activity_and_selected_encounters_are_independent(self):
+        page = self.page
+        raid = ui.calendar.Period("raid", "2026-01-01", "2026-01-02", "Raid", (), "说明")
+        outbreak = ui.calendar.Period("outbreak", "2026-01-01", "2026-01-02", "Outbreak")
+        self.app.events = [raid, outbreak]
+        self.configure_directories()
+        (self.save / "main").write_bytes(b"valid scarlet")
+        self.saved_encounters.update(raid=None, outbreak=[{"region": "北上乡", "name": "皮卡丘"}])
+        page.render_activities()
+        self.assertEqual(page.saved_activity_view.summary, "当前存档：未读取")
+        self.assertFalse(page.details_view.winfo_manager())
+        page.reload_button.invoke()
+        self.assertTrue(page.inventory_ready)
+        self.assertEqual(page.saved_activity_view.summary, "当前存档：无法识别")
+
+        package = ui.distribution.Distribution("可导入", "EventsGallery", "【帕底亚】7星喷火龙", "123")
+        key = page.package_key(raid)
+        page.packages[key] = package
+        page.event_list.selection_set(raid.key)
+        page.present_selection()
+        self.assertEqual(page.details_view.summary, "所选活动：【帕底亚】7星喷火龙")
+        with patch.object(ui.distribution, "resolve", side_effect=[ui.distribution.Distribution("暂不可用"), package]):
+            self.app.check_package(page, raid, key, force_refresh=True)
+        self.assertEqual(page.details_view.summary, "所选活动：【帕底亚】7星喷火龙")
+        self.assertTrue(page.apply_button.instate(["!disabled"]))
+
+        page.kind.set("outbreak")
+        page.change_kind()
+        self.assertEqual(page.saved_activity_view.summary, "当前存档：【北上乡】皮卡丘")
+        self.assertFalse(page.details_view.winfo_manager())
+        page.save_path.set(str(self.folder))
+        self.assertEqual(page.saved_activity_view.summary, "当前存档：未读取")
+        page.save_path.set(str(self.save))
+        page.accept_after_write(self.save, None)
+        page.update_buttons()
+        self.assertEqual(page.saved_activity_view.summary, "当前存档：未读取")
+        self.assertEqual(page.save_info.get(), "请重新读取存档。")
+
+    def test_activity_summary_wraps_and_uses_only_the_height_needed(self):
+        window = tk.Toplevel(self.window)
+        self.addCleanup(window.destroy)
+        initial_scaling = self.window.tk.call("tk", "scaling")
+        self.addCleanup(self.window.tk.call, "tk", "scaling", initial_scaling)
+        self.window.tk.call("tk", "scaling", 2.0)
+        label = ui.ActivitySummary(window)
+        label.pack(fill="x")
+        text = "当前存档：【帕底亚】吃吼霸、米立龙、轻身鳕、可达鸭、呆呆兽；【北上乡】野蛮鲈鱼（白色）、丑丑鱼；【蓝莓学园】拉普拉斯"
+        label.set_summary(text)
+        full_width = label.text_font.measure(text) + 12
+        single_line_height = None
+        for width, lines, truncated in ((full_width, 1, False), (full_width * 2 // 3, 2, False),
+                                        (full_width // 3, 2, True), (full_width, 1, False)):
+            with self.subTest(width=width):
+                window.geometry(f"{width}x120")
+                window.update()
+                displayed = label.cget("text")
+                self.assertEqual(len(displayed.splitlines()), lines)
+                self.assertEqual(displayed.endswith("…"), truncated)
+                if not truncated:
+                    self.assertEqual(displayed.replace("\n", ""), text)
+                self.assertTrue(all(label.text_font.measure(line) <= label.winfo_width() - 2
+                                    for line in displayed.splitlines()))
+                if single_line_height is None:
+                    single_line_height = label.winfo_height()
+                elif lines == 1:
+                    self.assertEqual(label.winfo_height(), single_line_height)
+                else:
+                    self.assertGreater(label.winfo_height(), single_line_height)
 
     def test_activity_refresh_feedback_and_clickable_rows(self):
         page = self.page

@@ -1,5 +1,6 @@
 """Tkinter interface for the portable Windows app."""
 
+from bisect import bisect_right
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 import ctypes
 from ctypes import wintypes
@@ -10,7 +11,7 @@ from queue import Empty, Queue
 import sys
 from threading import Condition, Event, Thread
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
 from . import APP_NAME, activities, calendar, distribution, storage
 from .helper_session import HelperUnavailable
@@ -115,6 +116,40 @@ def feedback_label(parent, variable, *, hint=None, optional=False, right=False):
     if hint is not None:
         hint.trace_add("write", display)
     display()
+
+
+class ActivitySummary(ttk.Label):
+    def __init__(self, parent):
+        self.text_font = tkfont.Font(root=parent, font=("Segoe UI", 10))
+        super().__init__(parent, width=1, padding=0, anchor="w", justify="left", font=self.text_font)
+        self.summary = ""
+        self.bind("<Configure>", self.render)
+
+    def set_summary(self, summary):
+        if self.summary != summary:
+            self.summary = summary
+            self.render()
+
+    def render(self, _=None):
+        width = self.winfo_width() - 2
+        measure = self.text_font.measure
+        text = self.summary
+        if width < measure("…"):
+            text = ""
+        elif measure(text) > width:
+            def fitting_prefix(value, available):
+                return bisect_right(range(len(value) + 1), available, key=lambda end: measure(value[:end])) - 1
+
+            end = fitting_prefix(text, width)
+            separator = max(text.rfind("；", 0, end), text.rfind("、", 0, end))
+            if separator >= end * 0.75:
+                end = separator + 1
+            first, second = text[:end], text[end:]
+            if measure(second) > width:
+                second = second[:fitting_prefix(second, width - measure("…"))] + "…"
+            text = first + "\n" + second
+        if self.cget("text") != text:
+            self.configure(text=text)
 
 
 def button_groups(parent, row, *, pady=0, columnspan=1):
@@ -316,18 +351,13 @@ class Application:
                                            publish_preview=publish)
             if force_refresh and not package.ready:
                 previous = distribution.resolve(event, page.game, key[1], online=False)
-                return (previous if previous.ready else package), False
-            return package, package.ready
+                if previous.ready:
+                    return previous
+            return package
 
-        def done(value):
-            package, refreshed = value
+        def done(package):
             if self.pending_check and self.pending_check[:2] == (page, key):
                 self.pending_check = None
-            if force_refresh:
-                page.package_messages[key] = (
-                    "配信已刷新。" if refreshed else ("刷新失败，已保留原配信。" if package.ready
-                                               else "暂未获取到可用配信。")
-                )
             page.accept_package(event, key, package)
             self.validate_next_cache()
 
@@ -336,12 +366,11 @@ class Application:
 
         def failed(error):
             if not isinstance(error, HelperUnavailable):
-                done((distribution.Distribution("暂不可用"), False))
+                done(distribution.Distribution("暂不可用"))
                 return
             if self.pending_check and self.pending_check[:2] == (page, key):
                 self.pending_check = None
             page.cancel_check(key)
-            page.package_messages[key] = str(error)
             page.present_selection()
 
         future = self.run(load, done, failed)
@@ -379,7 +408,6 @@ class Application:
                 return False
             self.scan_queue.pop(token, None)
             page.checking_packages.add(key)
-            page.package_messages.pop(key, None)
             return True
 
     def scan_cache(self):
@@ -431,7 +459,6 @@ class Application:
             if failure is None:
                 page.select_event()
             else:
-                page.package_messages[key] = str(failure)
                 page.present_selection()
 
     def poll(self):
@@ -564,7 +591,6 @@ class GamePage:
         self.bag_hint = tk.StringVar()
         self.kind = tk.StringVar(value="raid")
         self.catalog_info = tk.StringVar(value="")
-        self.detail_text = ""
         self.search = tk.StringVar()
         self.pocket = tk.StringVar(value=ALL_POCKETS)
         self.snapshot = None
@@ -578,7 +604,6 @@ class GamePage:
         self.refresh_links = {}
         self.refresh_link_update = None
         self.packages = {}
-        self.package_messages = {}
         self.previews = {}
         self.checking_packages = set()
         self.busy = False
@@ -674,6 +699,10 @@ class GamePage:
         feedback_label(calendar_group, self.catalog_info, right=True)
         content = ttk.Frame(page)
         content.grid(row=1, column=0, sticky="nsew")
+        content.columnconfigure(0, weight=1)
+        content.rowconfigure(1, weight=1)
+        self.saved_activity_view = ActivitySummary(content)
+        self.saved_activity_view.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         body, self.event_list = table(content, (
             ("name", "活动名称", 360, True), ("dates", "起止日期", 182, False),
             ("provider", "配信提供方", 115, False), ("status", "状态", 110, False),
@@ -688,18 +717,10 @@ class GamePage:
         for sequence in ("<Map>", "<Configure>", "<B1-Motion>", "<ButtonRelease-1>", "<FocusIn>", "<FocusOut>"):
             self.event_list.bind(sequence, self.schedule_refresh_links, add="+")
         self.event_list.bind("<Destroy>", self.cancel_refresh_links, add="+")
-        detail = ttk.Frame(content)
-        detail.pack(side="bottom", fill="x", pady=(8, 4))
-        body.pack(side="top", fill="both", expand=True)
-        detail.columnconfigure(0, weight=1)
-        detail.rowconfigure(0, weight=1)
-        self.details_view = tk.Text(detail, height=3, width=1, wrap="word", state="disabled",
-                                    font=("Segoe UI", 10), padx=6, pady=4, relief="flat",
-                                    background="#ffffff")
-        details_scroll = ttk.Scrollbar(detail, orient="vertical", command=self.details_view.yview)
-        self.details_view.configure(yscrollcommand=details_scroll.set)
-        self.details_view.grid(row=0, column=0, sticky="nsew")
-        details_scroll.grid(row=0, column=1, sticky="ns")
+        body.grid(row=1, column=0, sticky="nsew")
+        self.details_view = ActivitySummary(content)
+        self.details_view.grid(row=2, column=0, sticky="ew", pady=(6, 4))
+        self.details_view.grid_remove()
         clear_group, apply_group = button_groups(page, row=2)
         self.clear_button = ttk.Button(clear_group, command=self.clear_event)
         self.clear_button.pack(anchor="w")
@@ -774,6 +795,13 @@ class GamePage:
         if not hasattr(self, "bag_save"):
             return
         requirement = self.save_requirement()
+        if requirement:
+            current_activity = "未读取"
+        else:
+            kind = self.kind.get()
+            encounters = (self.snapshot.activities or {}).get(kind)
+            current_activity = "无法识别" if encounters is None else distribution.display_summary(kind, encounters) or "无活动"
+        self.saved_activity_view.set_summary(f"当前存档：{current_activity}")
         idle = not self.app.closing.is_set() and not self.busy
         ready = idle and not requirement
         has_backup = bool(self.backup_path.get().strip())
@@ -902,7 +930,7 @@ class GamePage:
                   automatic=automatic)
 
     def read_current(self, value):
-        inspection = storage.inspect_save(value, self.game)
+        inspection = storage.inspect_save(value, self.game, include_activities=True)
         try:
             inventory = storage.read_inventory(inspection)
         except UserError:
@@ -1131,37 +1159,22 @@ class GamePage:
                 self.packages.pop(key, None)
                 self.select_event()
 
-    def set_details(self, text):
-        if text == self.detail_text:
-            return
-        self.detail_text = text
-        self.details_view.configure(state="normal")
-        self.details_view.delete("1.0", "end")
-        self.details_view.insert("1.0", text)
-        self.details_view.configure(state="disabled")
-        self.details_view.yview_moveto(0)
-
     def present_selection(self):
         event = self.selected_event()
+        summary = ""
         if event:
             key = self.package_key(event)
             package = self.package_for(event)
-            if key in self.checking_packages:
-                preview = self.previews.get(key, "")
-                details = ("正在检查配信…", preview)
-            elif package:
-                number = f"档案编号 {package.number}" if package.number else ""
-                message = self.package_messages.get(key, "")
-                summary = package.summary if package.ready else ""
-                if not message and not summary:
-                    message = "正在读取本地配信…" if package.ready else "配信暂不可用。"
-                details = (message, summary, event.note, number)
-            else:
-                details = (self.package_messages.get(key, "等待检查配信。"),)
-            self.set_details("\n".join(filter(None, details)))
+            if package and package.ready:
+                summary = package.summary
+            elif key in self.checking_packages:
+                summary = self.previews.get(key, "")
             self.event_list.item(event.key, values=self.event_values(event))
+        self.details_view.set_summary(f"所选活动：{summary}" if summary else "")
+        if summary:
+            self.details_view.grid()
         else:
-            self.set_details("选择一期活动以查看详情。")
+            self.details_view.grid_remove()
         self.update_refresh_cursor()
         self.schedule_refresh_links()
         self.update_buttons()

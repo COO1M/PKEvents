@@ -6,7 +6,7 @@ import shutil
 from unittest.mock import patch
 import zipfile
 
-from pkevents import activities, storage
+from pkevents import activities, distribution, storage
 from pkevents.storage import UserError
 from tools.prepare_test_fixtures import load_fixture
 
@@ -51,21 +51,31 @@ def test_game(work, game, sample, raid, old_raid, outbreak, old_outbreak):
     if game == "violet":
         (target / "backup").write_bytes(b"original backup")
         (target / "poke_trade").write_bytes(b"original trade")
-    original = storage.inspect_save(target, game)
+    original = storage.inspect_save(target, game, include_activities=True)
     other = "violet" if game == "scarlet" else "scarlet"
     expect_error(lambda: storage.inspect_save(target, other), "对应的游戏标签")
     first = apply_event(target, backup, game, "raid", raid)
+    after_raid = storage.inspect_save(target, game, include_activities=True).activities
+    assert after_raid["raid"] == distribution.describe("raid", game, original.revision, raid)[1]
+    assert after_raid["outbreak"] == original.activities["outbreak"]
     assert re.fullmatch(storage.GAMES[game] + r" [0-9]{17}\.zip", first.name)
     with zipfile.ZipFile(first) as archive:
         assert set(archive.namelist()) == set(original.names)
         assert archive.read("main") == original.main
 
     apply_event(target, backup, game, "outbreak", outbreak)
+    after_outbreak = storage.inspect_save(target, game, include_activities=True).activities
+    assert after_outbreak["outbreak"] == distribution.describe("outbreak", game, original.revision, outbreak)[1]
+    assert after_outbreak["raid"] == after_raid["raid"]
     apply_event(target, backup, game, "raid", old_raid)
     apply_event(target, backup, game, "outbreak", old_outbreak)
+    before_clear = storage.inspect_save(target, game, include_activities=True).activities
     apply_event(target, backup, game, "raid", activities.clear_payload("raid", original.revision), True)
+    after_clear = storage.inspect_save(target, game, include_activities=True).activities
+    assert after_clear == {"raid": [], "outbreak": before_clear["outbreak"]}
     apply_event(target, backup, game, "outbreak", activities.clear_payload("outbreak", original.revision), True)
-    before = storage.inspect_save(target, game)
+    before = storage.inspect_save(target, game, include_activities=True)
+    assert before.activities == {"raid": [], "outbreak": []}
     items = {row["id"]: row for row in storage.read_inventory(before)}
     assert (items[4]["name"], items[4]["english"]) == ("精灵球", "Poké Ball")
     assert items[2550]["name"] == "幻之桃桃果" and items[2550]["addOnly"]
@@ -96,8 +106,10 @@ def test_game(work, game, sample, raid, old_raid, outbreak, old_outbreak):
     assert main.read_bytes() == before_failure
 
     restored = storage.read_backup(first, game)
-    storage.transaction(target, backup, game, lambda *_: restored)
+    preview = storage.preview_restore(target, first, game)
+    storage.restore_save(preview, backup, game)
     assert main.read_bytes() == original.main
+    assert storage.inspect_save(target, game, include_activities=True).activities == original.activities
     if game == "violet":
         assert (target / "backup").read_bytes() == b"original backup"
         assert (target / "poke_trade").read_bytes() == b"original trade"

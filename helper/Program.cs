@@ -89,6 +89,7 @@ static partial class Program
             object result = args switch
             {
                 ["inspect", var path] => Inspect(ReadSave(path)),
+                ["inspect-activities", var path] => InspectActivities(ReadSave(path)),
                 ["inventory", var path] => Inventory(ReadSave(path)),
                 ["items", var path, var edits, var output] => EditItems(path, edits, output),
                 ["event", var path, var kind, var files, var output] => EditEvent(path, kind, files, output, false),

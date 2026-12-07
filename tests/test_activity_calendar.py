@@ -598,7 +598,6 @@ class DistributionTests(TestCase):
         page.activity_visible = lambda: True
         page.package_key = lambda _: key
         page.checking_packages = set()
-        page.package_messages = {}
         page.package_for = lambda _: distribution.Distribution("可导入", summary="Walking Wake")
         page.present_selection = lambda: None
         app.scan_queue = {(page, key): period}
@@ -728,11 +727,10 @@ class DistributionTests(TestCase):
             app = SimpleNamespace(run=run, replies=SimpleQueue(), pending_check=None,
                                   validate_next_cache=lambda: None)
             shown = []
-            page = SimpleNamespace(game="scarlet", package_messages={},
+            page = SimpleNamespace(game="scarlet",
                                    accept_package=lambda _, __, package: shown.append(package))
             Application.check_package(app, page, event, (event.key, 2), force_refresh=True)
             self.assertEqual(shown, [result])
-            self.assertEqual(page.package_messages[(event.key, 2)], "刷新失败，已保留原配信。")
             self.assertEqual(path.read_bytes(), before)
 
     def test_provider_fallback_and_missing(self):
@@ -771,7 +769,7 @@ class DistributionTests(TestCase):
 
         app = SimpleNamespace(run=run, replies=SimpleQueue(), pending_check=None,
                               validate_next_cache=lambda: None)
-        page = SimpleNamespace(game="scarlet", package_messages={}, busy=False,
+        page = SimpleNamespace(game="scarlet", busy=False,
                                accept_package=lambda _, __, package: shown.append(package),
                                package_key=lambda _: key, package_for=lambda _: shown[-1], checking_packages=set())
 

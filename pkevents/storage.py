@@ -283,25 +283,26 @@ class Inspection:
     names: tuple[str, ...]
     modified: str
     main: bytes
+    activities: dict[str, list[dict] | None] | None = None
 
 
-def inspect_main(content):
+def inspect_main(content, *, include_activities=False):
     with scratch() as work:
         original = Path(work) / "main"
         original.write_bytes(content)
-        return helper("inspect", original)
+        return helper("inspect-activities" if include_activities else "inspect", original)
 
 
-def inspect_save(value, game):
+def inspect_save(value, game, *, include_activities=False):
     directory = save_directory(value)
     main = directory / "main"
     stat = main.stat()
     content = read_bounded(main)
-    info = inspect_main(content)
+    info = inspect_main(content, include_activities=include_activities)
     edition_matches(info, game)
     modified = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
     return Inspection(directory, info["game"], info["revision"],
-                      tuple(path.name for path in files_in(directory)), modified, content)
+                      tuple(path.name for path in files_in(directory)), modified, content, info.get("activities"))
 
 
 def read_inventory(snapshot):
