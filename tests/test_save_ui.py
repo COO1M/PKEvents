@@ -67,12 +67,18 @@ class SavePageTests(TestCase):
     def test_export_uses_configured_backup_directory_without_reading(self):
         page = self.page
         buttons = (page.export_button, page.restore_button)
-        for save, backup in (("", ""), (str(self.save), ""), ("", str(self.backup))):
+        for button in (page.reload_button, page.apply_button, page.bag_save):
+            self.assertEqual(self.find_feedback(button).cget("text"), "请选择存档目录。")
+        for save, backup, hint in (("", "", "请选择存档目录和备份目录。"),
+                                   (str(self.save), "", "请选择备份目录。"),
+                                   ("", str(self.backup), "请选择存档目录。")):
             page.save_path.set(save)
             page.backup_path.set(backup)
             self.assertTrue(all(button.instate(["disabled"]) for button in buttons))
+            self.assertEqual(page.zip_hint.get(), hint)
         self.configure_directories()
         self.assertTrue(all(button.instate(["!disabled"]) for button in buttons))
+        self.assertEqual(page.zip_hint.get(), "")
         export = self.folder / "exports"
         export.mkdir()
         (self.save / "main").write_bytes(b"valid scarlet")
@@ -98,14 +104,18 @@ class SavePageTests(TestCase):
         file = self.folder / "not-a-directory"
         file.touch()
         buttons = (page.export_button, page.restore_button)
-        for bad_path, message in ((self.folder / "missing", "不存在"), (file, "须为文件夹")):
+        for bad_path, message in ((self.folder / "missing", "不存在或不可访问。"), (file, "须为文件夹。")):
             for index, label in enumerate(("存档目录", "备份目录")):
                 with self.subTest(path=bad_path, label=label):
                     self.configure_directories()
                     field = (page.save_path, page.backup_path)[index]
                     field.set(str(bad_path))
                     self.assertTrue(all(button.instate(["disabled"]) for button in buttons))
-                    self.assertIn(f"{label}{message}", page.zip_hint.get())
+                    self.assertEqual(page.zip_hint.get(), f"{label}{message}")
+
+        page.save_path.set(str(file))
+        page.backup_path.set("")
+        self.assertEqual(page.zip_hint.get(), "存档目录须为文件夹。请选择备份目录。")
 
         page.save_path.set("")
         page.backup_path.set("")
@@ -122,6 +132,9 @@ class SavePageTests(TestCase):
         self.assertTrue(all(button.instate(["!disabled"]) for button in buttons))
         self.assertEqual(page.zip_hint.get(), "")
         self.assertIsNone(page.snapshot)
+        with patch.object(ui.messagebox, "showerror") as error:
+            page.reload_button.invoke()
+        self.assertIn("缺少可用的 main 文件", error.call_args.args[1])
 
         self.backup.rmdir()
         with patch.object(ui.filedialog, "askdirectory") as choose:
@@ -218,7 +231,8 @@ class SavePageTests(TestCase):
         self.saved_encounters.update(raid=None, outbreak=[{"region": "北上乡", "name": "皮卡丘"}])
         page.render_activities()
         self.assertEqual(page.saved_activity_view.summary, "当前存档：未读取")
-        self.assertFalse(page.details_view.winfo_manager())
+        self.assertEqual(page.details_view.winfo_manager(), "grid")
+        self.assertFalse(page.details_view.summary)
         page.reload_button.invoke()
         self.assertTrue(page.inventory_ready)
         self.assertEqual(page.saved_activity_view.summary, "当前存档：无法识别")
@@ -237,7 +251,7 @@ class SavePageTests(TestCase):
         page.kind.set("outbreak")
         page.change_kind()
         self.assertEqual(page.saved_activity_view.summary, "当前存档：【北上乡】皮卡丘")
-        self.assertFalse(page.details_view.winfo_manager())
+        self.assertFalse(page.details_view.summary)
         page.save_path.set(str(self.folder))
         self.assertEqual(page.saved_activity_view.summary, "当前存档：未读取")
         page.save_path.set(str(self.save))
@@ -245,6 +259,83 @@ class SavePageTests(TestCase):
         page.update_buttons()
         self.assertEqual(page.saved_activity_view.summary, "当前存档：未读取")
         self.assertEqual(page.save_info.get(), "请重新读取存档。")
+
+    def test_activity_headings_align_and_selection_keeps_list_height(self):
+        page = self.page
+        period = ui.calendar.Period("outbreak", "2026-01-01", "2026-01-02", "大量出现")
+        self.app.events = [period]
+        self.configure_directories()
+        (self.save / "main").write_bytes(b"valid scarlet")
+        page.kind.set("outbreak")
+        page.change_kind()
+        page.reload_button.invoke()
+        key = page.package_key(period)
+        short = "【帕底亚】皮丘"
+        long = ("【帕底亚】吃吼霸、米立龙、米立龙（下垂姿势）、轻身鳕、可达鸭、呆呆兽；"
+                "【北上乡】野蛮鲈鱼（白色）、丑丑鱼、鲤鱼王、暴鲤龙、巨翅飞鱼；"
+                "【蓝莓学园】拉普拉斯、西狮海壬、具甲武者、宝石海星、胆小虫、巨钳螳螂")
+
+        header = page.saved_activity_view.master
+        kinds, = header.grid_slaves(row=0, column=0)
+        status_frame, = header.grid_slaves(row=1, column=1)
+        calendar_status, = status_frame.pack_slaves()
+
+        def positions():
+            self.window.update_idletasks()
+            return (page.event_list.winfo_height(), page.details_view.winfo_height(),
+                    page.clear_button.winfo_rooty(), page.apply_button.winfo_rooty())
+
+        for size in ("1010x735", "780x670"):
+            with self.subTest(window=size):
+                self.window.geometry(size)
+                page.catalog_state("最近刷新  2026-01-01 12:00")
+                self.window.update_idletasks()
+                self.assertEqual(page.saved_activity_view.winfo_rootx(), kinds.winfo_rootx())
+                self.assertEqual(page.saved_activity_view.winfo_rooty(), calendar_status.winfo_rooty())
+                self.assertLess(page.saved_activity_view.winfo_rootx() + page.saved_activity_view.winfo_width(),
+                                calendar_status.winfo_rootx())
+                self.assertLess(kinds.winfo_rooty(), page.saved_activity_view.winfo_rooty())
+                status_height = calendar_status.winfo_height()
+                page.catalog_state("日历部分更新 · 2025 年档案未更新 · 最近完整刷新 2026-01-01 12:00")
+                page.saved_activity_view.set_summary(f"当前存档：{long}")
+                self.window.update_idletasks()
+                self.assertGreater(calendar_status.winfo_height(), status_height)
+                self.assertEqual(len(page.saved_activity_view.cget("text").splitlines()), 2)
+                self.assertEqual(page.saved_activity_view.winfo_rooty(), calendar_status.winfo_rooty())
+                page.catalog_state("最近刷新  2026-01-01 12:00")
+                page.update_buttons()
+
+                baseline = positions()
+                self.assertEqual(page.activity_hint.get(), "请选择活动。")
+                self.assertFalse(page.details_view.cget("text").strip())
+                page.packages.pop(key, None)
+                page.event_list.selection_set(period.key)
+                page.checking_packages.add(key)
+                page.present_selection()
+                self.assertEqual(positions(), baseline)
+                self.assertFalse(page.details_view.cget("text").strip())
+
+                page.checking_packages.remove(key)
+                for summary, truncated in ((short, False), (long, True)):
+                    page.packages[key] = ui.distribution.Distribution("可导入", summary=summary)
+                    page.present_selection()
+                    self.assertEqual(positions(), baseline)
+                    displayed = page.details_view.cget("text")
+                    self.assertNotIn("\n", displayed)
+                    self.assertEqual(displayed.endswith("…"), truncated)
+                    self.assertLessEqual(page.details_view.text_font.measure(displayed),
+                                         page.details_view.winfo_width() - 2)
+                    full = f"所选活动：{summary}"
+                    if truncated:
+                        self.assertTrue(full.startswith(displayed.removesuffix("…")))
+                    else:
+                        self.assertEqual(displayed, full)
+                    self.assertEqual(page.activity_hint.get(), "")
+
+                page.event_list.selection_remove(period.key)
+                page.present_selection()
+                self.assertEqual(positions(), baseline)
+                self.assertFalse(page.details_view.cget("text").strip())
 
     def test_activity_summary_wraps_and_uses_only_the_height_needed(self):
         window = tk.Toplevel(self.window)
@@ -289,7 +380,8 @@ class SavePageTests(TestCase):
         view.yview_moveto(0)
         self.window.update()
 
-        feedback = self.find_feedback(page.refresh_button)
+        status_frame, = page.refresh_button.master.grid_slaves(row=1, column=1)
+        feedback, = status_frame.pack_slaves()
         self.assertEqual(feedback.cget("text"), "活动日历已刷新。")
         self.assertEqual(self.right_edge(feedback), self.right_edge(page.refresh_button))
         self.assertGreaterEqual(feedback.winfo_rooty(), page.refresh_button.winfo_rooty() + page.refresh_button.winfo_height())

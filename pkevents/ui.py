@@ -25,6 +25,7 @@ POCKETS = {
 }
 ALL_POCKETS = "全部口袋"
 ACCENT_BLUE = "#275c73"
+SELECT_SAVE_DIRECTORY = "请选择存档目录。"
 
 
 @dataclass(frozen=True)
@@ -119,10 +120,11 @@ def feedback_label(parent, variable, *, hint=None, optional=False, right=False):
 
 
 class ActivitySummary(ttk.Label):
-    def __init__(self, parent):
+    def __init__(self, parent, *, single_line=False):
         self.text_font = tkfont.Font(root=parent, font=("Segoe UI", 10))
         super().__init__(parent, width=1, padding=0, anchor="w", justify="left", font=self.text_font)
         self.summary = ""
+        self.single_line = single_line
         self.bind("<Configure>", self.render)
 
     def set_summary(self, summary):
@@ -133,21 +135,24 @@ class ActivitySummary(ttk.Label):
     def render(self, _=None):
         width = self.winfo_width() - 2
         measure = self.text_font.measure
+        ellipsis_width = measure("…")
         text = self.summary
-        if width < measure("…"):
+        if width < ellipsis_width:
             text = ""
         elif measure(text) > width:
             def fitting_prefix(value, available):
                 return bisect_right(range(len(value) + 1), available, key=lambda end: measure(value[:end])) - 1
 
-            end = fitting_prefix(text, width)
-            separator = max(text.rfind("；", 0, end), text.rfind("、", 0, end))
-            if separator >= end * 0.75:
-                end = separator + 1
-            first, second = text[:end], text[end:]
-            if measure(second) > width:
-                second = second[:fitting_prefix(second, width - measure("…"))] + "…"
-            text = first + "\n" + second
+            first_line, last_line = "", text
+            if not self.single_line:
+                end = fitting_prefix(text, width)
+                separator = max(text.rfind("；", 0, end), text.rfind("、", 0, end))
+                if separator >= end * 0.75:
+                    end = separator + 1
+                first_line, last_line = text[:end] + "\n", text[end:]
+            if measure(last_line) > width:
+                last_line = last_line[:fitting_prefix(last_line, width - ellipsis_width)] + "…"
+            text = first_line + last_line
         if self.cget("text") != text:
             self.configure(text=text)
 
@@ -659,7 +664,7 @@ class GamePage:
             message = self.save_info.get()
             value = self.save_path.get().strip()
             if not value:
-                message = "请选择存档目录。"
+                message = SELECT_SAVE_DIRECTORY
             elif value != self.save_info_path and not self.save_directory_matches(self.save_info_path):
                 message = "请读取存档。"
             read_status.set(message)
@@ -688,21 +693,25 @@ class GamePage:
         page.rowconfigure(1, weight=1)
         bar = ttk.Frame(page)
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        bar.columnconfigure(2, weight=1)
-        for column, (kind, label) in enumerate(activities.TYPE_LABELS.items()):
-            ttk.Radiobutton(bar, text=label, value=kind, variable=self.kind,
-                            command=self.change_kind).grid(row=0, column=column, sticky="n", padx=(0, 12))
-        calendar_group = ttk.Frame(bar)
-        calendar_group.grid(row=0, column=2, sticky="new", padx=(4, 0))
-        self.refresh_button = ttk.Button(calendar_group, text="刷新日历", command=lambda: self.app.refresh(retry=True))
-        self.refresh_button.pack(anchor="e")
-        feedback_label(calendar_group, self.catalog_info, right=True)
+        bar.columnconfigure(0, weight=1)
+        kinds = ttk.Frame(bar)
+        kinds.grid(row=0, column=0, sticky="w")
+        for kind, label in activities.TYPE_LABELS.items():
+            ttk.Radiobutton(kinds, text=label, value=kind, variable=self.kind,
+                            command=self.change_kind).pack(side="left", padx=(0, 12))
+        self.refresh_button = ttk.Button(bar, text="刷新日历", command=lambda: self.app.refresh(retry=True))
+        self.refresh_button.grid(row=0, column=1, sticky="e", padx=(12, 0))
+        self.saved_activity_view = ActivitySummary(bar)
+        self.saved_activity_view.grid(row=1, column=0, sticky="new")
+        timestamp_width = self.saved_activity_view.text_font.measure("最近刷新  0000-00-00 00:00")
+        bar.columnconfigure(1, minsize=timestamp_width + 16)
+        calendar_status = ttk.Frame(bar)
+        calendar_status.grid(row=1, column=1, sticky="new", padx=(12, 0))
+        feedback_label(calendar_status, self.catalog_info, right=True)
         content = ttk.Frame(page)
         content.grid(row=1, column=0, sticky="nsew")
         content.columnconfigure(0, weight=1)
-        content.rowconfigure(1, weight=1)
-        self.saved_activity_view = ActivitySummary(content)
-        self.saved_activity_view.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        content.rowconfigure(0, weight=1)
         body, self.event_list = table(content, (
             ("name", "活动名称", 360, True), ("dates", "起止日期", 182, False),
             ("provider", "配信提供方", 115, False), ("status", "状态", 110, False),
@@ -717,17 +726,16 @@ class GamePage:
         for sequence in ("<Map>", "<Configure>", "<B1-Motion>", "<ButtonRelease-1>", "<FocusIn>", "<FocusOut>"):
             self.event_list.bind(sequence, self.schedule_refresh_links, add="+")
         self.event_list.bind("<Destroy>", self.cancel_refresh_links, add="+")
-        body.grid(row=1, column=0, sticky="nsew")
-        self.details_view = ActivitySummary(content)
-        self.details_view.grid(row=2, column=0, sticky="ew", pady=(6, 4))
-        self.details_view.grid_remove()
+        body.grid(row=0, column=0, sticky="nsew")
+        self.details_view = ActivitySummary(content, single_line=True)
+        self.details_view.grid(row=1, column=0, sticky="ew", pady=(6, 4))
         clear_group, apply_group = button_groups(page, row=2)
         self.clear_button = ttk.Button(clear_group, command=self.clear_event)
         self.clear_button.pack(anchor="w")
         feedback_label(clear_group, self.clear_status, optional=True)
         self.apply_button = ttk.Button(apply_group, text="备份并保存", style="Accent.TButton", command=self.apply_event)
         self.apply_button.pack(anchor="e")
-        feedback_label(apply_group, self.activity_status, hint=self.activity_hint, optional=True, right=True)
+        feedback_label(apply_group, self.activity_status, hint=self.activity_hint, right=True)
 
     def bag_area(self):
         page = self.bag_page
@@ -771,7 +779,7 @@ class GamePage:
 
     def save_requirement(self):
         if not self.save_path.get().strip():
-            return "请选择包含 main 的存档目录。"
+            return SELECT_SAVE_DIRECTORY
         if self.snapshot is not None and self.save_directory_matches(self.snapshot.directory):
             return ""
         return "请读取当前所选存档。"
@@ -1171,10 +1179,6 @@ class GamePage:
                 summary = self.previews.get(key, "")
             self.event_list.item(event.key, values=self.event_values(event))
         self.details_view.set_summary(f"所选活动：{summary}" if summary else "")
-        if summary:
-            self.details_view.grid()
-        else:
-            self.details_view.grid_remove()
         self.update_refresh_cursor()
         self.schedule_refresh_links()
         self.update_buttons()
@@ -1306,13 +1310,18 @@ class GamePage:
                              success_message=f"{label}活动已清除。")
 
     def refresh_zip_directories(self):
+        save = self.save_path.get().strip()
+        backup = self.backup_path.get().strip()
         paths = []
         errors = []
-        for label, field in (("存档目录", self.save_path), ("备份目录", self.backup_path)):
-            try:
-                paths.append(storage.resolve_directory(field.get().strip(), label))
-            except UserError as error:
-                errors.append(str(error))
+        if not save and not backup:
+            errors.append("请选择存档目录和备份目录。")
+        else:
+            for label, value in (("存档目录", save), ("备份目录", backup)):
+                try:
+                    paths.append(storage.resolve_directory(value, label))
+                except UserError as error:
+                    errors.append(str(error))
         self.zip_paths = tuple(paths) if not errors else None
         self.zip_hint.set("".join(errors))
         if errors:
