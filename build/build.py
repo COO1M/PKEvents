@@ -4,11 +4,11 @@ import argparse
 from contextlib import ExitStack
 import os
 from pathlib import Path
+from secrets import token_hex
 import shutil
 import subprocess
 import sys
 import sysconfig
-import tempfile
 from zipfile import BadZipFile, ZipFile
 
 
@@ -149,7 +149,9 @@ def publish(staging, artifacts):
 
 def build(helper_only, log):
     env = build_environment()
-    staging = Path(tempfile.mkdtemp(prefix="publish-", dir=WORK))
+    # Windows retains the directory ACL when staged outputs are moved into place.
+    staging = WORK / f"publish-{token_hex(6)}"
+    staging.mkdir()
     build_helper(staging, env, log)
     artifacts = [(staging / "helper", OUTPUT / "helper")]
     if not helper_only:

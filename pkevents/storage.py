@@ -11,6 +11,8 @@ from hashlib import sha256
 import json
 import os
 import re
+from secrets import token_hex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,10 +41,17 @@ class UserError(Exception):
     """An error that can be displayed without a traceback."""
 
 
+@contextmanager
 def scratch():
-    directory = DATA / "tmp" if PACKAGED else ROOT / ".build/tmp"
-    directory.mkdir(parents=True, exist_ok=True)
-    return tempfile.TemporaryDirectory(dir=directory)
+    parent = DATA / "tmp" if PACKAGED else ROOT / ".build/tmp"
+    parent.mkdir(parents=True, exist_ok=True)
+    # On Windows, TemporaryDirectory would assign a private ACL to this folder.
+    directory = parent / f"task-{token_hex(6)}"
+    directory.mkdir()
+    try:
+        yield str(directory)
+    finally:
+        shutil.rmtree(directory)
 
 
 def read_json(path, fallback):

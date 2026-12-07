@@ -15,9 +15,7 @@ from pkevents.storage import UserError
 
 class SaveTransactionTests(TestCase):
     def setUp(self):
-        temporary = storage.scratch()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(storage.scratch()))
         self.save = self.root / "save"
         self.save.mkdir()
         (self.save / "main").write_bytes(b"original main")

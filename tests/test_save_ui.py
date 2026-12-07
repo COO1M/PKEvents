@@ -16,9 +16,7 @@ class SavePageTests(TestCase):
         except tk.TclError as error:
             self.skipTest(f"Tk display unavailable: {error}")
         self.addCleanup(root.destroy)
-        temporary = storage.scratch()
-        self.addCleanup(temporary.cleanup)
-        self.folder = Path(temporary.name).resolve()
+        self.folder = Path(self.enterContext(storage.scratch())).resolve()
         self.save = self.folder / "save folder"
         self.save.mkdir()
         self.backup = self.folder / "backup folder"

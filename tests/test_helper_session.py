@@ -66,9 +66,7 @@ with ThreadPoolExecutor(max_workers=3) as workers:
 
 class HelperSessionTests(TestCase):
     def setUp(self):
-        temporary = storage.scratch()
-        self.addCleanup(temporary.cleanup)
-        self.base = Path(temporary.name)
+        self.base = Path(self.enterContext(storage.scratch()))
         self.processes = []
         start = subprocess.Popen
 
