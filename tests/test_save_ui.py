@@ -1,5 +1,6 @@
 """Exercise ZIP controls and feedback with Tk and isolated save directories."""
 
+from datetime import datetime
 from pathlib import Path
 import tkinter as tk
 from unittest import TestCase
@@ -277,8 +278,7 @@ class SavePageTests(TestCase):
 
         header = page.saved_activity_view.master
         kinds, = header.grid_slaves(row=0, column=0)
-        status_frame, = header.grid_slaves(row=1, column=1)
-        calendar_status, = status_frame.pack_slaves()
+        calendar_status = page.calendar_status
 
         def positions():
             self.window.update_idletasks()
@@ -288,7 +288,8 @@ class SavePageTests(TestCase):
         for size in ("1010x735", "780x670"):
             with self.subTest(window=size):
                 self.window.geometry(size)
-                page.catalog_state("最近刷新  2026-01-01 12:00")
+                page.saved_activity_view.set_summary(f"当前存档：{long}")
+                page.catalog_state("刷新成功 12-10 14:30。")
                 self.window.update_idletasks()
                 self.assertEqual(page.saved_activity_view.winfo_rootx(), kinds.winfo_rootx())
                 self.assertEqual(page.saved_activity_view.winfo_rooty(), calendar_status.winfo_rooty())
@@ -296,13 +297,20 @@ class SavePageTests(TestCase):
                                 calendar_status.winfo_rootx())
                 self.assertLess(kinds.winfo_rooty(), page.saved_activity_view.winfo_rooty())
                 status_height = calendar_status.winfo_height()
-                page.catalog_state("日历部分更新 · 2025 年档案未更新 · 最近完整刷新 2026-01-01 12:00")
-                page.saved_activity_view.set_summary(f"当前存档：{long}")
-                self.window.update_idletasks()
-                self.assertGreater(calendar_status.winfo_height(), status_height)
+                calendar_baseline = positions()
+                for message, details in (
+                    ("刷新中…", ""),
+                    ("部分页面刷新失败 12-10 14:30。", "2025 年：连接超时"),
+                    ("刷新失败 12-10 14:30。", "当前页：连接超时\n" * 5),
+                    ("刷新成功 12-10 14:30。", ""),
+                ):
+                    page.catalog_state(message, details)
+                    self.assertEqual(positions(), calendar_baseline)
+                    self.assertEqual(calendar_status.winfo_height(), status_height)
+                    self.assertEqual(calendar_status.cget("text"), message)
+                    self.assertLessEqual(page.saved_activity_view.text_font.measure(message) + 4,
+                                         calendar_status.winfo_width())
                 self.assertEqual(len(page.saved_activity_view.cget("text").splitlines()), 2)
-                self.assertEqual(page.saved_activity_view.winfo_rooty(), calendar_status.winfo_rooty())
-                page.catalog_state("最近刷新  2026-01-01 12:00")
                 page.update_buttons()
 
                 baseline = positions()
@@ -336,6 +344,49 @@ class SavePageTests(TestCase):
                 page.present_selection()
                 self.assertEqual(positions(), baseline)
                 self.assertFalse(page.details_view.cget("text").strip())
+
+    def test_calendar_refresh_uses_completion_time_and_keeps_errors_in_details(self):
+        page = self.page
+        previous = "2026-12-07 22:48"
+        self.app.last_refresh = previous
+        event = ui.calendar.Period("raid", "2026-12-10", "2026-12-11", "团体战")
+        errors = {"当前页": "连接超时", "2024 年": "连接失败", "2025 年": "请求超时"}
+        cases = (
+            (ui.calendar.RefreshResult([event], previous, errors, False), "刷新失败", previous),
+            (ui.calendar.RefreshResult([event], previous, errors, True), "部分页面刷新失败", previous),
+            (ui.calendar.RefreshResult([], "", errors, False), "刷新失败", ""),
+            (ui.calendar.RefreshResult([event], "2026-12-10 14:29", {}, True),
+             "刷新成功", "2026-12-10 14:29"),
+        )
+        for index, (result, outcome, last_full) in enumerate(cases):
+            with self.subTest(outcome=outcome, cached=bool(result.periods)):
+                def refresh(*_):
+                    self.assertEqual(page.calendar_status.cget("text"), "刷新中…")
+                    self.assertTrue(page.refresh_button.instate(["disabled"]))
+                    self.assertFalse(page.calendar_details_button.winfo_manager())
+                    return result
+
+                with (patch.object(ui.calendar, "refresh", side_effect=refresh),
+                      patch.object(ui, "datetime") as clock,
+                      patch.object(ui.messagebox, "showinfo") as show,
+                      patch.object(self.app, "validate_next_cache")):
+                    clock.now.return_value = datetime(2026, 12, 10, 14, 30 + index)
+                    self.app.refresh(retry=index > 0)
+                    self.window.update_idletasks()
+                    for game_page in self.app.pages.values():
+                        self.assertEqual(game_page.calendar_status.cget("text"), f"{outcome} 12-10 14:{30 + index}。")
+                    self.assertEqual(self.app.last_refresh, last_full)
+                    self.assertEqual(self.app.events, result.periods)
+                    self.assertTrue(page.refresh_button.instate(["!disabled"]))
+                    self.assertEqual(bool(page.calendar_details_button.winfo_manager()), bool(result.failures))
+                    show.assert_not_called()
+                    if result.failures:
+                        page.calendar_details_button.invoke()
+                        show.assert_called_once_with(
+                            "日历刷新详情",
+                            f"当前页：连接超时\n2024 年：连接失败\n2025 年：请求超时\n\n上次完整刷新时间：{last_full or '暂无'}",
+                            parent=page.frame,
+                        )
 
     def test_activity_summary_wraps_and_uses_only_the_height_needed(self):
         window = tk.Toplevel(self.window)
@@ -374,15 +425,14 @@ class SavePageTests(TestCase):
                    for day in range(1, 26)]
         self.app.events = periods
         page.render_activities()
-        page.catalog_state("活动日历已刷新。")
+        page.catalog_state("刷新成功 12-10 14:30。")
         self.window.update()
         view = page.event_list
         view.yview_moveto(0)
         self.window.update()
 
-        status_frame, = page.refresh_button.master.grid_slaves(row=1, column=1)
-        feedback, = status_frame.pack_slaves()
-        self.assertEqual(feedback.cget("text"), "活动日历已刷新。")
+        feedback = page.calendar_status
+        self.assertEqual(feedback.cget("text"), "刷新成功 12-10 14:30。")
         self.assertEqual(self.right_edge(feedback), self.right_edge(page.refresh_button))
         self.assertGreaterEqual(feedback.winfo_rooty(), page.refresh_button.winfo_rooty() + page.refresh_button.winfo_height())
 

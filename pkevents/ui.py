@@ -5,6 +5,7 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, replace
+from datetime import datetime
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -483,7 +484,7 @@ class Application:
             return
         self.refreshing = True
         for page in self.pages.values():
-            page.catalog_state("正在刷新活动…")
+            page.catalog_state("刷新中…")
         current = self.active_game()
         if retry and current:
             current.retry_failed_check()
@@ -494,27 +495,25 @@ class Application:
                                     if path in self.cache_paths}
             self.events, self.last_refresh = result.periods, result.updated
             if not result.failures:
-                finish(f"最近刷新  {self.last_refresh}")
-            elif result.any_page_updated:
-                pages = "、".join(f"{page}档案" if page.endswith(" 年") else page for page in result.failures)
-                finish(f"日历部分更新 · {pages}未更新{last_full_refresh()}")
-            else:
-                pages = "、".join(result.failures)
-                detail = f" · {next(iter(result.failures.values()))}" if len(result.failures) == 1 else ""
-                failed(f"{pages}{detail}")
-
-        def last_full_refresh():
-            return f" · 最近完整刷新 {self.last_refresh}" if self.last_refresh else ""
+                finish("刷新成功")
+                return
+            outcome = "部分页面刷新失败" if result.any_page_updated else "刷新失败"
+            failures = "\n".join(f"{page}：{reason}" for page, reason in result.failures.items())
+            finish(outcome, failures)
 
         def failed(error):
-            cache = " · 仍显示本地日历" if self.events else ""
-            finish(f"日历刷新失败{cache}{last_full_refresh()} · {error}")
+            finish("刷新失败", str(error) or type(error).__name__)
 
-        def finish(message):
+        def finish(outcome, details=""):
+            completed = datetime.now().strftime("%m-%d %H:%M")
+            message = f"{outcome} {completed}。"
+            if details:
+                last_full = self.last_refresh or "暂无"
+                details = f"{details}\n\n上次完整刷新时间：{last_full}"
             self.refreshing = False
             for page in self.pages.values():
                 page.render_activities()
-                page.catalog_state(message)
+                page.catalog_state(message, details)
             self.validate_next_cache()
 
         self.run(lambda: calendar.refresh(activities.request), done, failed)
@@ -595,7 +594,7 @@ class GamePage:
         self.bag_status = tk.StringVar()
         self.bag_hint = tk.StringVar()
         self.kind = tk.StringVar(value="raid")
-        self.catalog_info = tk.StringVar(value="")
+        self.catalog_details = ""
         self.search = tk.StringVar()
         self.pocket = tk.StringVar(value=ALL_POCKETS)
         self.snapshot = None
@@ -624,7 +623,7 @@ class GamePage:
         self.activity_area()
         self.bag_area()
         self.render_activities()
-        self.catalog_state(f"最近刷新  {self.app.last_refresh}" if self.app.last_refresh else "等待刷新")
+        self.catalog_state(f"最近刷新 {self.app.last_refresh[5:]}。" if self.app.last_refresh else "等待刷新")
         self.update_buttons()
 
     def paths(self):
@@ -699,15 +698,22 @@ class GamePage:
         for kind, label in activities.TYPE_LABELS.items():
             ttk.Radiobutton(kinds, text=label, value=kind, variable=self.kind,
                             command=self.change_kind).pack(side="left", padx=(0, 12))
-        self.refresh_button = ttk.Button(bar, text="刷新日历", command=lambda: self.app.refresh(retry=True))
-        self.refresh_button.grid(row=0, column=1, sticky="e", padx=(12, 0))
+        calendar_actions = ttk.Frame(bar)
+        calendar_actions.grid(row=0, column=1, sticky="e", padx=(12, 0))
+        self.refresh_button = ttk.Button(calendar_actions, text="刷新日历",
+                                         command=lambda: self.app.refresh(retry=True))
+        self.refresh_button.pack(side="right")
+        self.calendar_details_button = ttk.Button(calendar_actions, text="详情", command=self.show_calendar_details)
+
         self.saved_activity_view = ActivitySummary(bar)
         self.saved_activity_view.grid(row=1, column=0, sticky="new")
-        timestamp_width = self.saved_activity_view.text_font.measure("最近刷新  0000-00-00 00:00")
-        bar.columnconfigure(1, minsize=timestamp_width + 16)
-        calendar_status = ttk.Frame(bar)
-        calendar_status.grid(row=1, column=1, sticky="new", padx=(12, 0))
-        feedback_label(calendar_status, self.catalog_info, right=True)
+        status_font = self.saved_activity_view.text_font
+        status_width = max(status_font.measure(f"{outcome} 88-88 88:88。")
+                           for outcome in ("最近刷新", "刷新成功", "部分页面刷新失败", "刷新失败"))
+        actions_width = self.refresh_button.winfo_reqwidth() + self.calendar_details_button.winfo_reqwidth() + 6
+        bar.columnconfigure(1, minsize=max(status_width + 4, actions_width) + 12)
+        self.calendar_status = ttk.Label(bar, style="Muted.TLabel", font=status_font, anchor="e")
+        self.calendar_status.grid(row=1, column=1, sticky="new", padx=(12, 0))
         content = ttk.Frame(page)
         content.grid(row=1, column=0, sticky="nsew")
         content.columnconfigure(0, weight=1)
@@ -857,9 +863,18 @@ class GamePage:
         if self.bag_hint.get() != bag_hint:
             self.bag_hint.set(bag_hint)
 
-    def catalog_state(self, message):
-        self.catalog_info.set(message)
+    def catalog_state(self, message, details=""):
+        self.calendar_status.configure(text=message)
+        self.catalog_details = details
+        if details:
+            self.calendar_details_button.pack(side="right", padx=(0, 6))
+        else:
+            self.calendar_details_button.pack_forget()
         enable(self.refresh_button, not self.app.refreshing)
+
+    def show_calendar_details(self):
+        if self.catalog_details:
+            messagebox.showinfo("日历刷新详情", self.catalog_details, parent=self.frame)
 
     def browse(self, row):
         if self.busy or self.app.closing.is_set():
